@@ -581,8 +581,8 @@ Test suite: 232 → **264 passed**.
 | Remote | `https://github.com/COCO-WaterBird/AccrualFlow` |
 | Visibility | Public |
 | Branch | `main` |
-| Commit | `c9ec5a6` — "the monthly cycle, the progress ledger and the default reporting period" |
-| Files | 94 |
+| Commit | `066ea42` — "Add the README" |
+| Files | 95 |
 
 **Secrets are excluded.** The OAuth client secret, the OAuth token, the
 `.env` file and the whole `backend/config/` folder are in `.gitignore` and
@@ -628,3 +628,6 @@ identical to the local commit, and the credential backup folder is absent.
 | 2026-11-21 | **The cycle runs again, from the dashboard.** After the class fix, the DAG was still marked stale because the processor had been looping against the pre-fix file. It caught up on its own once the corrected file was in place; the DAG is fresh, a cycle triggered from the dashboard ran all 12 tasks successfully in 20 seconds, and all 8 stages are SUCCESS. The live period was not written to. |
 | 2026-11-20 | **The monthly cycle now runs.** The DAG was built from the Task SDK class (`airflow.sdk.definitions.dag.DAG`), which has no `next_dagrun_info` — the attribute the core serializer needs to save a parsed DAG. So the processor parsed the file again and again and silently failed on the write, marking the DAG stale each time. From the outside the processor looked healthy. The DAG is now built from the core class (`__DAG_class=CoreDAG`), the Airflow API stopped answering "DAG not found", and a cycle triggered from the dashboard ran all 12 tasks successfully with all 8 stages recorded SUCCESS. The live period was not written to. Test suite: 264 passed. |
 | 2026-11-18 | **Pushed to GitHub** — commits `e735b49` and `bbb1ad5` on `main`. |
+| 2026-11-27 | **The README was written.** The repository had no entry point — a new reader had to read the MVP document, the agent status file and the project rules to learn what AccrualFlow does. The README states the business contract (the percentage table, the frozen population rules, the month-over-month baseline), the setup from an empty machine, the monthly cycle, the reporting layer and the safety rules that protect the money. |
+| 2026-11-27 | **The dashboard launcher was fixed.** `scripts/start_dashboard.sh` hardcoded one developer's absolute path (`/Users/zhangke/Documents/GitHub/AccrualFlow`), so it only worked on that machine. It now resolves its own directory, so the repository works for anyone who clones it. |
+| 2026-11-27 | **Pushed to GitHub** — commit `066ea42` on `main`. |
