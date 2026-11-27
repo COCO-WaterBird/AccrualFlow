@@ -582,7 +582,7 @@ Test suite: 232 → **264 passed**.
 | Visibility | Public |
 | Branch | `main` |
 | Commit | `066ea42` — "Add the README" |
-| Files | 95 |
+| Files | 99 |
 
 **Secrets are excluded.** The OAuth client secret, the OAuth token, the
 `.env` file and the whole `backend/config/` folder are in `.gitignore` and
