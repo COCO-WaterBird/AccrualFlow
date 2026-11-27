@@ -10,7 +10,7 @@
 #   docker compose up -d postgres
 set -uo pipefail
 
-cd /Users/zhangke/Documents/GitHub/AccrualFlow
+cd "$(dirname "$0")/.."
 
 HOST="${1:-127.0.0.1}"
 PORT="${2:-8000}"
