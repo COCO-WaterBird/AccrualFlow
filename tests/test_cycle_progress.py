@@ -99,8 +99,9 @@ def test_the_stage_list_is_the_fixed_vocabulary_of_the_cycle():
         "DISCOVER",
         "PARSE",
         "CORRECTION",
-        "STATUS",
+        "REMINDER",
         "MASTER_EXCEL",
+        "STATUS",
         "DATA_READY",
     ]
 

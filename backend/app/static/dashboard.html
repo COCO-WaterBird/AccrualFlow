@@ -917,6 +917,17 @@ function stageNote(stage) {
         ? `${num(d.correction_count)} departments` +
           (d.prepared_count ? ` · ${num(d.prepared_count)} prepared` : "")
         : "";
+    case "REMINDER":
+      return d.reminder_count !== undefined
+        ? `${num(d.reminder_count)} reminders` +
+          (d.sent_count ? ` · ${num(d.sent_count)} sent`
+                        : d.prepared_count ? ` · ${num(d.prepared_count)} prepared (dry run)` : "") +
+          (d.failed_count ? ` · ${num(d.failed_count)} failed` : "")
+        : "";
+    case "STATUS":
+      return d.department_count !== undefined
+        ? `${num(d.department_count)} departments`
+        : "";
     case "MASTER_EXCEL":
       return d.file_name ? esc(d.file_name) : "";
     case "DATA_READY":

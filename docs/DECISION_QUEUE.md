@@ -179,7 +179,7 @@ force because it never loses a department's data.
 ## D-4 — Should a department that does not answer a correction be reminded?
 
 **Priority:** Low.
-**Status:** **DECIDED IN PRINCIPLE — 2026-11-27, by the owner: yes, remind automatically.** Still open: **how many days to wait before the reminder, and how many reminders at most.** Until those are set, no reminder is sent.
+**Status:** **RESOLVED — 2026-11-27, by the owner: option C — every business day, at most 3 reminders.** Implemented: the daily monitoring reminds the latest unanswered correction of each department one business day after the last contact (a Friday correction is first reminded on Monday), stops as soon as the department sends a new submission, and never sends a fourth. Business days are Monday to Friday; public holidays are not known to the system, so a weekday holiday counts as a business day.
 
 ### The question
 

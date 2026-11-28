@@ -10,6 +10,7 @@ day at 09:00 Pacific:
       -> archive_raw_emails_and_attachments
       -> parse_validate_and_persist
       -> generate_correction_workbooks_and_drafts
+      -> send_correction_reminders
       -> export_master_excel
       -> update_department_status
       -> mark_data_ready
@@ -31,6 +32,9 @@ Design notes
 * A correction request answers a submission: a department gets one only
   when its current submission is newer than its last correction request.
   A daily run therefore never re-sends the same correction.
+* An unanswered correction is reminded every business day, at most three
+  times (owner decision D-4).  The reminders stop as soon as the
+  department sends a new submission.
 * A single corrupt workbook never blocks the other messages: each message
   is processed inside its own try/except and the failures are collected.
 * Only identifiers and paths travel through XCom, never binary payloads.
@@ -614,8 +618,74 @@ def accrualflow_daily_monitoring():
 
     # ------------------------------------------------------------------
     @task
+    def send_correction_reminders(
+        period: dict, corrections: list, **context
+    ) -> list:
+        """Remind the departments that have not answered a correction.
+
+        Every business day, at most three reminders per correction (D-4).
+        A failed send is recorded and retried by the next run; it does not
+        fail the task, because a retry minutes later would not fix it.
+        """
+        from backend.app.core.xcom_payload import as_dict, as_list
+        from backend.app.services.correction_reminder_service import (
+            send_due_reminders,
+        )
+        from backend.app.services.cycle_progress_service import (
+            stage_recorder,
+        )
+
+        period = as_dict(period, "send_correction_reminders.period")
+        # Only a dependency: today's new corrections are not reminded today.
+        as_list(corrections, "send_correction_reminders.corrections")
+
+        finish = stage_recorder(
+            "REMINDER", period["reporting_month"], context.get("run_id")
+        )
+
+        try:
+            reminders = send_due_reminders(
+                period["reporting_month"],
+                period["legal_entity"],
+            )
+        except Exception as exc:  # noqa: BLE001
+            finish(
+                status="FAILED",
+                error_message=f"{type(exc).__name__}: {exc}",
+            )
+            raise
+
+        failed = [item for item in reminders if item["status"] == "FAILED"]
+
+        detail = {
+            "reminder_count": len(reminders),
+            "sent_count": sum(
+                1 for item in reminders if item["status"] == "SENT"
+            ),
+            "prepared_count": sum(
+                1 for item in reminders if item["status"] == "PREPARED"
+            ),
+            "failed_count": len(failed),
+        }
+
+        if failed:
+            finish(
+                status="FAILED",
+                detail=detail,
+                error_message="; ".join(
+                    f"{item['department_id']}: {item['error_message']}"
+                    for item in failed
+                ),
+            )
+        else:
+            finish(detail=detail)
+
+        return reminders
+
+    # ------------------------------------------------------------------
+    @task
     def export_master_excel(
-        period: dict, outcome: dict, corrections: list, **context
+        period: dict, outcome: dict, reminders: list, **context
     ) -> dict:
         """Publish the consolidated Master Excel workbook.
 
@@ -875,7 +945,9 @@ def accrualflow_daily_monitoring():
 
     corrections = generate_correction_workbooks_and_drafts(period, outcome)
 
-    export = export_master_excel(period, outcome, corrections)
+    reminders = send_correction_reminders(period, corrections)
+
+    export = export_master_excel(period, outcome, reminders)
 
     # The status needs the published export: a department is only
     # COMPLETED once the Master Excel of the month exists.

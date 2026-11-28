@@ -346,7 +346,8 @@ Department_Summary:
 | 9 | ~~Run both DAGs in Docker against `2098-11`~~ — **done 2026-11-27: all 9 stages SUCCESS, `data_ready=True`, nothing sent** | Done |
 | 10 | ~~Run the integration suite against the database~~ — **done: 288 passed** | Done |
 | 11 | Unpause `accrualflow_daily_monitoring` so it processes the live month every morning (it will parse the 2026-11-16 reply) | Owner approval — it writes to the live month |
-| 12 | Build the correction reminder (D-4) once the owner sets the wait and the maximum number of reminders | Owner decision, then agent |
+| 12 | ~~Build the correction reminder (D-4)~~ — **done 2026-11-27: every business day, at most 3** | Done |
+| 13 | Start the mock ERP API before triggering a month (README step 8) — it is not part of the Docker stack | Agent / setup |
 
 ### 2.7 Power BI Page 6 — the population scope (D-2, resolved)
 
@@ -667,5 +668,7 @@ identical to the local commit, and the credential backup folder is absent.
 | 2026-11-27 | **Pushed to GitHub** — commit `066ea42` on `main`. |
 | 2026-11-27 | **Code review.** No change; findings recorded in this conversation: unused modules (the old `reminder_*` chain, `gmail_send_service`, `gmail_capex_test_service`, `email_provider`), committed backup files in `mock-erp/backups/`, and correctness bugs in the DAG and the submission pipeline. |
 | 2026-11-27 | **Verified in Docker.** Both DAGs ran end to end against `2098-11`, DRY_RUN forced: all 9 stages SUCCESS, `RECONCILE: expected=476 | accepted=72 | export=476 | reconciled=True | data_ready=True`. Full suite against the database: **288 passed**. Two more fixes: the reconcile counted 4 accepted lines outside the frozen population (76 vs the Master Excel's 72), and `run_dag_test.sh` printed a stale RECONCILE line from an older real run's log file (`airflow dags test` logs to stdout only). The mock ERP start-up step was missing from the README. One scheduled run touched the live month 2026-11 before the DAG was paused; see section 1. |
-| 2026-11-27 | **D-3 resolved by the owner** — a revision after "ready" counts (option A, already in force). **D-4 decided in principle** — remind automatically; the wait and the maximum are still to be set. |
+| 2026-11-27 | **Correction reminders (D-4) built.** New `send_correction_reminders` task in the daily monitoring, new table `correction_reminders` and stage `REMINDER` (migration `021`, applied to `accrualflow_db`: one new table and a widened stage constraint, no existing row touched). The owner chose option C: every business day, at most 3, stopping once the department submits again. Verified in Docker against `2098-11` with DRY_RUN forced: the first run prepared `REMINDER 2000-100: 1 of 3`, a second run the same day prepared none; the live month 2026-11 has no reminder. Test suite: 288 → **301 passed** against the database. |
+| 2026-11-27 | **The owner chose to keep `accrualflow_daily_monitoring` paused** for now; the live month is not monitored until it is unpaused. |
+| 2026-11-27 | **D-3 resolved by the owner** — a revision after "ready" counts (option A, already in force). **D-4 resolved** — remind every business day, at most 3 times. |
 | 2026-11-27 | **Two DAGs, and the Airflow wiring bugs fixed** (section 1). Verified: both DAGs load in a clean Airflow 3.0.0 `DagBag` with no import errors, the monitoring timetable is `0 9 * * *` in America/Los_Angeles (next run 17:00 UTC = 09:00 PST), and the task graph is export → status → data ready. Test suite without a database: 162 → **185 passed**. Not yet run: the Docker stack and the integration suite (Docker was not running). |

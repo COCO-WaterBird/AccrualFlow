@@ -430,6 +430,7 @@ resolve_monitored_period
   → archive_raw_emails_and_attachments
   → parse_validate_and_persist
   → generate_correction_workbooks_and_drafts
+  → send_correction_reminders
   → export_master_excel
   → update_department_status
   → mark_data_ready
@@ -449,6 +450,12 @@ processed inside its own `try/except` and the failures are collected.
 
 A correction request answers a submission: a department gets one only when
 its current submission is newer than its last correction request.
+
+An unanswered correction request is reminded every business day, at most
+three times (owner decision D-4, 2026-11-27). The reminder goes out one
+business day after the last contact, carries the correction workbook again,
+and stops once the department sends a new submission. Reminders are recorded
+in `correction_reminders`.
 
 The department status is computed after the Master Excel export, because a
 department is only `COMPLETED` once the export of the month exists. A

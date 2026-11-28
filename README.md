@@ -129,6 +129,7 @@ accrualflow_monthly_kickoff                accrualflow_daily_monitoring
   → dispatch_collection_requests             → archive_raw_emails_and_attachments
                                              → parse_validate_and_persist
                                              → generate_correction_workbooks_and_drafts
+                                             → send_correction_reminders
                                              → export_master_excel
                                              → update_department_status
                                              → mark_data_ready
@@ -141,6 +142,7 @@ Every task is retry safe:
 - **Collection requests are sent once.** `dispatch_collection_requests` skips every department whose request is already `SENT`, and never overwrites a `SENT` row — its thread id is the key the replies are matched on. A Gmail failure is recorded as `FAILED` and fails the task; the retry only sends what is still missing.
 - **A message is finished only at a final status** (`PERSISTED`, `FAILED`, `SKIPPED_*`). A message interrupted part-way is picked up again by the next run; a finished one is never processed twice.
 - **A correction answers a submission.** A department gets a correction request only when its current submission is newer than its last correction request, so a daily run never repeats one. A failed send is retried by the next run, within the attempt cap.
+- **An unanswered correction is reminded** every business day, at most **3** times (owner decision D-4), and the reminders stop as soon as the department sends a new submission. Each reminder is recorded in `correction_reminders`; a failed send does not use up a reminder.
 - **The month is read in Pacific time.** Airflow's logical date is in UTC; it is converted before the month is taken.
 
 A single corrupt workbook never blocks the other messages: each message is processed inside its own `try/except` and the failures are collected. A message that could not be archived or processed keeps the period from being marked ready. Only identifiers and paths travel through XCom — never binary payloads.
@@ -192,7 +194,7 @@ scripts/dry_run_e2e.py                   # offline end-to-end dry run
 scripts/freeze_population.py             # freeze the expected population
 scripts/start_dashboard.sh               # the web dashboard
 scripts/run_dag_test.sh                  # the DAG against a throwaway month
-tests/                                   # 288 tests (185 run without a database)
+tests/                                   # 301 tests (194 run without a database)
 docs/ACCRUALFLOW_MVP.md                  # the full specification
 ```
 

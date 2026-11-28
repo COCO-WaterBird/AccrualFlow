@@ -553,6 +553,7 @@ def test_the_period_carries_the_legal_entity_to_every_task_that_needs_it():
             "export_master_excel",
             # A helper of update_department_status; it gets its period.
             "_evaluate_departments",
+            "send_correction_reminders",
         ), f"{name} reads the legal entity but it cannot reach it"
 
 

@@ -8,8 +8,8 @@ currently stands.
 Every stage writes one row into ``cycle_stage_runs``:
 
     ERP_IMPORT -> FREEZE -> DISPATCH -> DISCOVER
-               -> PARSE -> CORRECTION -> STATUS
-               -> MASTER_EXCEL -> DATA_READY
+               -> PARSE -> CORRECTION -> REMINDER
+               -> MASTER_EXCEL -> STATUS -> DATA_READY
 
 The row records when the stage started, when it finished, whether it
 succeeded and what it produced.  The dashboard reads the rows and turns
@@ -42,6 +42,7 @@ STAGE_DISPATCH = "DISPATCH"
 STAGE_DISCOVER = "DISCOVER"
 STAGE_PARSE = "PARSE"
 STAGE_CORRECTION = "CORRECTION"
+STAGE_REMINDER = "REMINDER"
 STAGE_STATUS = "STATUS"
 STAGE_MASTER_EXCEL = "MASTER_EXCEL"
 STAGE_DATA_READY = "DATA_READY"
@@ -55,8 +56,9 @@ CYCLE_STAGES: tuple[tuple[str, str], ...] = (
     (STAGE_DISCOVER, "Find the replies"),
     (STAGE_PARSE, "Validate the replies"),
     (STAGE_CORRECTION, "Prepare the corrections"),
-    (STAGE_STATUS, "Update the department status"),
+    (STAGE_REMINDER, "Remind the unanswered corrections"),
     (STAGE_MASTER_EXCEL, "Publish the Master Excel"),
+    (STAGE_STATUS, "Update the department status"),
     (STAGE_DATA_READY, "Mark the month ready"),
 )
 
