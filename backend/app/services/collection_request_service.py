@@ -423,6 +423,8 @@ def record_request(request: DepartmentRequest) -> int:
                     %s, %s, %s
                 )
                 ON CONFLICT (reporting_month, legal_entity, cost_center)
+                -- A request that was really sent is never overwritten: its
+                -- thread id is the key that the replies are matched on.
                 DO UPDATE SET
                     recipient = EXCLUDED.recipient,
                     subject = EXCLUDED.subject,
@@ -434,6 +436,7 @@ def record_request(request: DepartmentRequest) -> int:
                     status = EXCLUDED.status,
                     sent_at = EXCLUDED.sent_at,
                     due_date = EXCLUDED.due_date
+                WHERE email_requests.status <> 'SENT'
                 RETURNING request_id
                 """,
                 (
@@ -449,14 +452,67 @@ def record_request(request: DepartmentRequest) -> int:
                     request.workbook_sha256,
                     request.gmail_message_id,
                     request.gmail_thread_id,
-                    "SENT" if request.sent else "DRY_RUN",
+                    request_status(request),
                     datetime.now(ZoneInfo(REPORTING_TIMEZONE))
                     if request.sent
                     else None,
                     date.fromisoformat(request.due_date),
                 ),
             )
-            return cur.fetchone()["request_id"]
+            row = cur.fetchone()
+
+            if row is None:
+                # The row was already SENT and was left untouched.
+                cur.execute(
+                    """
+                    SELECT request_id
+                    FROM email_requests
+                    WHERE reporting_month = %s
+                      AND legal_entity = %s
+                      AND cost_center = %s
+                    """,
+                    (month, request.legal_entity, request.cost_center),
+                )
+                row = cur.fetchone()
+
+            return row["request_id"]
+
+
+def request_status(request: DepartmentRequest) -> str:
+    """The ``email_requests.status`` that describes a request.
+
+    A send that the Gmail API rejected is FAILED, not DRY_RUN: recording
+    it as a dry run would hide that the department was never asked.
+    """
+    if request.sent:
+        return "SENT"
+
+    if request.error_message:
+        return "FAILED"
+
+    return "DRY_RUN"
+
+
+def already_sent_cost_centers(
+    reporting_month: str,
+    legal_entity: str = "2000",
+) -> set:
+    """The cost centres whose request for the month was really sent."""
+    month = _month_start(reporting_month)
+
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT cost_center
+                FROM email_requests
+                WHERE reporting_month = %s
+                  AND legal_entity = %s
+                  AND status = 'SENT'
+                """,
+                (month, legal_entity),
+            )
+            return {row["cost_center"] for row in cur.fetchall()}
 
 
 def dispatch_collection_requests(
@@ -468,6 +524,10 @@ def dispatch_collection_requests(
 
     The expected population drives the department list, so a department that
     never replies is still visible in the status report.
+
+    A department whose request was already sent is skipped, so a retried
+    task or a second trigger for the same month never emails anyone
+    twice.  Its result carries ``already_sent=True``.
     """
     month = _month_start(reporting_month)
 
@@ -496,7 +556,26 @@ def dispatch_collection_requests(
 
     results = []
 
+    sent_before = already_sent_cost_centers(reporting_month, legal_entity)
+
     for department in departments:
+        if department["cost_center"] in sent_before:
+            print(
+                f"SKIP {department['department_id']}: the request was "
+                "already sent."
+            )
+            results.append({
+                "reporting_month": reporting_month,
+                "legal_entity": legal_entity,
+                "department_id": department["department_id"],
+                "department_name": department["department_name"],
+                "cost_center": department["cost_center"],
+                "sent": True,
+                "already_sent": True,
+                "error_message": None,
+            })
+            continue
+
         if not department["authorized_email"]:
             print(
                 f"SKIP {department['department_id']}: no authorized contact."

@@ -2,7 +2,7 @@
 
 **For:** the Finance Product Owner
 **Maintained by:** the Technical Lead
-**Last updated:** 2026-11-17
+**Last updated:** 2026-11-27
 
 Only **business** decisions appear here. Technical decisions, test runs and
 permission prompts are not decisions and are tracked in
@@ -141,6 +141,69 @@ single table.
 The invariant is now enforced by a test: **every** department is either in
 the population or on the exclusion ledger. A department can never silently
 vanish from the reporting.
+
+---
+
+## D-3 — Does a department's revision count after the month is marked ready?
+
+**Priority:** Medium — affects every month once the daily monitoring is live.
+**Status:** **RESOLVED — 2026-11-27, by the owner: option A.** A revision that arrives after the month is marked ready **counts**. The daily monitoring keeps accepting it and republishes the Master Excel. This is the behaviour already in force; no code change.
+
+### The question
+
+The replies are now collected every morning. A department may send a
+revised workbook **after** the month has been marked ready for reporting.
+Should that revision change the month's numbers?
+
+### Why it matters
+
+If it does, the accrual figures in Power BI can change after finance has
+started using them. If it does not, a late correction from the department
+never reaches the books for that month.
+
+### Options
+
+| Option | Consequence |
+|---|---|
+| **A. Keep accepting revisions** (current behaviour) | The numbers stay correct, but can move after "ready". The Master Excel is republished each morning. |
+| **B. Freeze the month at "ready"** | The numbers never move after "ready". A late revision is archived but not applied; finance handles it by hand. |
+| **C. Accept until a cut-off date** (for example business day 3) | Predictable for finance, but needs a cut-off date the owner sets. |
+
+### Recommendation
+
+**C**, with the cut-off date chosen by finance. Until then, **A** stays in
+force because it never loses a department's data.
+
+---
+
+## D-4 — Should a department that does not answer a correction be reminded?
+
+**Priority:** Low.
+**Status:** **DECIDED IN PRINCIPLE — 2026-11-27, by the owner: yes, remind automatically.** Still open: **how many days to wait before the reminder, and how many reminders at most.** Until those are set, no reminder is sent.
+
+### The question
+
+A correction request is now sent **once per submission**. If the
+department never answers it, nothing more is sent. Should the system send
+a reminder, and after how many days?
+
+### Why it matters
+
+Without a reminder, an unanswered correction leaves lines unresolved until
+someone chases the department by hand. With one, the department receives
+more email from finance.
+
+### Options
+
+| Option | Consequence |
+|---|---|
+| **A. No reminder** (current behaviour) | Fewest emails; unresolved lines are chased by hand from the dashboard. |
+| **B. One reminder after N business days** | Fewer manual chases; N is the owner's choice. |
+| **C. Daily reminders until answered** (up to the 3-attempt cap) | Most pressure on the department; most email. |
+
+### Recommendation
+
+**B**, with N chosen by finance.
 
 ---
 

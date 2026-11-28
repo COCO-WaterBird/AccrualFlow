@@ -116,8 +116,40 @@ def default_month() -> str | None:
     period that is neither.  When every period is a test period, the
     newest one is used, because it is the best available.
     """
+    periods = _frozen_periods()
+
+    if not periods:
+        return None
+
+    return live_month(periods) or periods[0][0].strftime("%Y-%m")
+
+
+def live_month(periods: list | None = None) -> str | None:
+    """The live reporting month, or None when only test periods exist.
+
+    The live period is the newest frozen period that was not produced by
+    a dry run and does not sit in a future year.  Unlike
+    ``default_month`` there is no fallback to a test period: the daily
+    monitoring run uses this, and it must never pick up a test period on
+    its own.
+    """
+    if periods is None:
+        periods = _frozen_periods()
+
     today = date.today()
 
+    for month, source in periods:
+        if source == DRY_RUN_SOURCE:
+            continue
+        if month.year > today.year:
+            continue
+        return month.strftime("%Y-%m")
+
+    return None
+
+
+def _frozen_periods() -> list[tuple[date, str]]:
+    """Every frozen period with its population source, newest first."""
     rows = _rows(
         """
         SELECT reporting_month, population_source
@@ -128,27 +160,13 @@ def default_month() -> str | None:
         (),
     )
 
-    periods = [
+    return [
         (
             row["reporting_month"],
             (row["population_source"] or "").strip(),
         )
         for row in rows
     ]
-
-    if not periods:
-        return None
-
-    # A real period: not a dry run, and not in a future year.
-    for month, source in periods:
-        if source == DRY_RUN_SOURCE:
-            continue
-        if month.year > today.year:
-            continue
-        return month.strftime("%Y-%m")
-
-    # Only test periods exist.  The newest one is the best available.
-    return periods[0][0].strftime("%Y-%m")
 
 
 def is_test_period(reporting_month: str) -> bool:

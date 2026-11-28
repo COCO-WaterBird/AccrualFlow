@@ -114,26 +114,36 @@ A department that was excluded is never an authorised contact, because it is nev
 
 ## The monthly cycle
 
-The Airflow DAG `accrualflow_daily_monitoring` is **manually triggered** — there is no cron schedule. One run per reporting month, started from the dashboard.
+The cycle has two rhythms, so it runs as **two Airflow DAGs**:
+
+| DAG | Schedule | What it does |
+|---|---|---|
+| `accrualflow_monthly_kickoff` | Manual — once per month, from the dashboard | ERP snapshot, population freeze, collection requests |
+| `accrualflow_daily_monitoring` | Daily at **09:00 Pacific** (`0 9 * * *`, `catchup=False`) | Replies, validation, corrections, Master Excel, data-ready gate |
 
 ```
-resolve_reporting_period
-  → sync_erp_snapshot
-  → freeze_expected_population
-  → dispatch_collection_requests
-  → discover_replies
-  → register_and_deduplicate
-  → archive_raw_emails_and_attachments
-  → parse_validate_and_persist
-  → generate_correction_workbooks_and_drafts
-  → update_department_status
-  → export_master_excel
-  → mark_data_ready
+accrualflow_monthly_kickoff                accrualflow_daily_monitoring
+  resolve_reporting_period                   resolve_monitored_period
+  → sync_erp_snapshot                        → discover_replies
+  → freeze_expected_population               → register_and_deduplicate
+  → dispatch_collection_requests             → archive_raw_emails_and_attachments
+                                             → parse_validate_and_persist
+                                             → generate_correction_workbooks_and_drafts
+                                             → export_master_excel
+                                             → update_department_status
+                                             → mark_data_ready
 ```
 
-Every task is retry safe. The Gmail message id is the idempotency key, so a repeated run never creates a second submission. A single corrupt workbook never blocks the other messages: each message is processed inside its own `try/except` and the failures are collected. Only identifiers and paths travel through XCom — never binary payloads.
+The departments answer over several days, so the replies are collected on a schedule instead of by re-running the whole month. The monitoring DAG works on the **live frozen period** (the newest frozen month that is neither a dry run nor in a future year); until the kickoff has frozen one, its run is skipped.
 
-`dispatch_collection_requests` is idempotent: it updates the existing `email_requests` row for a department instead of creating a second request. The outbound thread ids it stores are the correlation key for the replies.
+Every task is retry safe:
+
+- **Collection requests are sent once.** `dispatch_collection_requests` skips every department whose request is already `SENT`, and never overwrites a `SENT` row — its thread id is the key the replies are matched on. A Gmail failure is recorded as `FAILED` and fails the task; the retry only sends what is still missing.
+- **A message is finished only at a final status** (`PERSISTED`, `FAILED`, `SKIPPED_*`). A message interrupted part-way is picked up again by the next run; a finished one is never processed twice.
+- **A correction answers a submission.** A department gets a correction request only when its current submission is newer than its last correction request, so a daily run never repeats one. A failed send is retried by the next run, within the attempt cap.
+- **The month is read in Pacific time.** Airflow's logical date is in UTC; it is converted before the month is taken.
+
+A single corrupt workbook never blocks the other messages: each message is processed inside its own `try/except` and the failures are collected. A message that could not be archived or processed keeps the period from being marked ready. Only identifiers and paths travel through XCom — never binary payloads.
 
 Each stage is recorded in `cycle_stage_runs` the moment it finishes, with the error message when it fails, so the dashboard shows where the month stands.
 
@@ -175,13 +185,14 @@ backend/
     population/<YYYY-MM>/excluded_departments.csv
     population/<YYYY-MM>/excluded_po_lines.csv
     reports/<YYYY-MM>/CapEx_Completion_Master_<YYYY-MM>.xlsx
-airflow/dags/accrualflow_daily_monitoring.py
+airflow/dags/accrualflow_monthly_kickoff.py   # manual, once per month
+airflow/dags/accrualflow_daily_monitoring.py  # scheduled, daily 09:00 Pacific
 mock-erp/                                # the mock ERP API and its seed data
 scripts/dry_run_e2e.py                   # offline end-to-end dry run
 scripts/freeze_population.py             # freeze the expected population
 scripts/start_dashboard.sh               # the web dashboard
 scripts/run_dag_test.sh                  # the DAG against a throwaway month
-tests/                                   # 264 tests (162 run without a database)
+tests/                                   # 288 tests (185 run without a database)
 docs/ACCRUALFLOW_MVP.md                  # the full specification
 ```
 
@@ -193,7 +204,7 @@ docs/ACCRUALFLOW_MVP.md                  # the full specification
 | Reporting | 9 read-only SQL views | `vw_pbi_*` |
 | API | FastAPI | Read-only endpoints |
 | Frontend | **One self-contained HTML file** | `backend/app/static/dashboard.html` |
-| Orchestration | Airflow 3 (Docker) | `accrualflow_daily_monitoring` |
+| Orchestration | Airflow 3 (Docker) | `accrualflow_monthly_kickoff` + `accrualflow_daily_monitoring` |
 | Tests | pytest, in `.venv` | `.venv/bin/python -m pytest` |
 
 There is no React, no `node_modules` and no build step. That is a deliberate decision, not an accident — the dashboard is served by FastAPI from one file and must work with no network.
@@ -268,9 +279,20 @@ cp .env.example .env    # then set ACCRUALFLOW_DB_PASSWORD
 .venv/bin/python scripts/freeze_population.py --month 2026-11
 ```
 
-### 8. Airflow (the monthly cycle)
+### 8. The mock ERP API
 
-The DAG runs in Airflow 3, in Docker, on port **8081**. Its credentials must match `ACCRUALFLOW_AIRFLOW_USER` / `ACCRUALFLOW_AIRFLOW_PASSWORD` in `.env`.
+The kickoff pulls the PO lines from the mock ERP on port **8001**. Start it before triggering a month; the Airflow containers reach it at `host.docker.internal:8001`:
+
+```bash
+set -a; . ./.env; set +a
+.venv/bin/python -m uvicorn main:app --app-dir mock-erp/api --host 127.0.0.1 --port 8001
+```
+
+Without it, `sync_erp_snapshot` fails with `Connection refused`.
+
+### 8a. Airflow (the monthly cycle)
+
+The DAGs run in Airflow 3, in Docker, on port **8081**. A newly created DAG starts paused, but a DAG id that already existed keeps its pause state — after renaming or rescheduling a DAG, check it with `airflow dags list` before leaving it unpaused. Its credentials must match `ACCRUALFLOW_AIRFLOW_USER` / `ACCRUALFLOW_AIRFLOW_PASSWORD` in `.env`.
 
 ```bash
 cd airflow
@@ -313,13 +335,13 @@ No email, no network. It works on its own throwaway period `2098-11` and resets 
 
 ### The monthly cycle
 
-Trigger one run per reporting month from the dashboard, or through the API:
+Start each reporting month once, from the dashboard or through the API. This triggers `accrualflow_monthly_kickoff`; the daily monitoring then collects the replies on its own:
 
 ```bash
 curl -X POST "http://127.0.0.1:8000/api/v1/cycle/trigger?reporting_month=2026-11"
 ```
 
-The trigger only asks Airflow to start a run — the pipeline still lives in the DAG, where every task is retryable.
+The trigger only asks Airflow to start a run — the pipeline still lives in the DAGs, where every task is retryable. It refuses to start while a kickoff run is still active, and answers 503 when Airflow is unreachable.
 
 ### A DAG test
 
@@ -327,7 +349,9 @@ The trigger only asks Airflow to start a run — the pipeline still lives in the
 scripts/run_dag_test.sh [YYYY-MM]
 ```
 
-> **A DAG test is not side-effect free.** It writes to the database, prepares email and publishes files. Check `DRY_RUN` and the target month before every run. Use a throwaway month — never the live one.
+It runs the kickoff and then one monitoring run against the pinned month, with `ACCRUALFLOW_DRY_RUN=true` forced.
+
+> **A DAG test is not side-effect free.** It writes to the database, prepares email and publishes files. Use a throwaway month — never the live one.
 
 ### Gmail authorisation
 

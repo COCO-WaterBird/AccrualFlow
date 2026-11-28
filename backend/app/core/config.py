@@ -42,6 +42,37 @@ DATA_DIR = Path(
     os.getenv("ACCRUALFLOW_DATA_DIR", str(BASE_DIR / "backend" / "data" / "runtime"))
 ).resolve()
 
+# The data root as seen from inside the Airflow containers.  Paths that
+# the DAG records in the database start with it, while the API on the host
+# sees the same files under DATA_DIR.
+CONTAINER_DATA_DIR = Path(
+    os.getenv(
+        "ACCRUALFLOW_CONTAINER_DATA_DIR",
+        "/opt/airflow/project/backend/data/runtime",
+    )
+)
+
+
+def resolve_data_path(stored_path: str | os.PathLike) -> Path:
+    """Map a recorded runtime path onto this process's DATA_DIR.
+
+    A path recorded inside the Airflow container starts with
+    CONTAINER_DATA_DIR; on the host the same file lives under DATA_DIR.
+    A relative path is taken relative to DATA_DIR.  Anything else is
+    returned resolved as it is, so the caller can still refuse a path
+    outside the data root.
+    """
+    path = Path(stored_path)
+
+    if not path.is_absolute():
+        return (DATA_DIR / path).resolve()
+
+    if path.is_relative_to(CONTAINER_DATA_DIR):
+        return (DATA_DIR / path.relative_to(CONTAINER_DATA_DIR)).resolve()
+
+    return path.resolve()
+
+
 # Raw inbound evidence: original .eml bytes + attachments.
 EMAIL_ARCHIVE_DIR = DATA_DIR / "email_archive"
 ATTACHMENT_DIR = DATA_DIR / "attachments"

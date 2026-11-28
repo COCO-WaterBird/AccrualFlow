@@ -5,7 +5,7 @@ The owner starts one run per reporting month.  This service is the
 bridge between the dashboard button and the Airflow REST API.
 
 It deliberately does **not** run the pipeline itself.  The pipeline
-lives in the Airflow DAG, where every task is retryable and every run
+lives in the Airflow DAGs, where every task is retryable and every run
 is recorded.  The trigger only asks Airflow to start a run and then
 reports what Airflow says about it.
 
@@ -54,7 +54,10 @@ def _airflow_credentials() -> tuple[str, str]:
     return username, password
 
 
-DAG_ID = "accrualflow_daily_monitoring"
+# The dashboard starts the monthly kickoff: ERP snapshot, population
+# freeze and the collection requests.  The replies are collected by the
+# separate, scheduled ``accrualflow_daily_monitoring`` DAG.
+DAG_ID = "accrualflow_monthly_kickoff"
 
 # How long the token request and the trigger request may take.
 REQUEST_TIMEOUT = 20.0
@@ -62,6 +65,10 @@ REQUEST_TIMEOUT = 20.0
 
 class TriggerError(Exception):
     """The run could not be started."""
+
+
+class AirflowUnavailableError(TriggerError):
+    """The Airflow API could not be reached."""
 
 
 def validate_month(reporting_month: str) -> str:
@@ -122,6 +129,13 @@ def trigger_month(reporting_month: str) -> dict:
     """
     month = validate_month(reporting_month)
 
+    running = active_run()
+    if running is not None:
+        raise TriggerError(
+            f"A run is already in progress ({running.get('dag_run_id')}). "
+            "Wait for it to finish before starting another one."
+        )
+
     username, password = _airflow_credentials()
 
     run_id = _run_id(month)
@@ -141,7 +155,7 @@ def trigger_month(reporting_month: str) -> dict:
                 },
             )
     except httpx.RequestError as exc:
-        raise TriggerError(
+        raise AirflowUnavailableError(
             f"The Airflow API is unreachable: {exc}"
         ) from exc
 
@@ -188,7 +202,7 @@ def list_runs(limit: int = 10) -> list[dict]:
                 params={"limit": limit, "order_by": "-logical_date"},
             )
     except httpx.RequestError as exc:
-        raise TriggerError(
+        raise AirflowUnavailableError(
             f"The Airflow API is unreachable: {exc}"
         ) from exc
 

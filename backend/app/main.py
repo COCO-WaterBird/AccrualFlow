@@ -29,6 +29,7 @@ from backend.app.services.cycle_progress_service import (
     master_export_evidence,
 )
 from backend.app.services.cycle_trigger_service import (
+    AirflowUnavailableError,
     TriggerError,
     active_run,
     list_runs,
@@ -570,7 +571,11 @@ def download_eml(archive_id: int):
 
     from pathlib import Path
 
-    candidate = Path(row["eml_path"]).resolve()
+    from backend.app.core.config import resolve_data_path
+
+    # The DAG records container paths; map them onto this host's data
+    # root.  The containment check below still applies afterwards.
+    candidate = resolve_data_path(row["eml_path"])
     data_root = Path(DATA_DIR).resolve()
 
     if not candidate.is_relative_to(data_root):
@@ -686,5 +691,7 @@ def post_cycle_trigger(
     """
     try:
         return trigger_month(reporting_month)
+    except AirflowUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except TriggerError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

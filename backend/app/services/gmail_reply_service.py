@@ -149,6 +149,7 @@ def discover_replies(
     days: int = 30,
     request_thread_ids: Iterable[str] | None = None,
     request_message_ids: Iterable[str] | None = None,
+    reporting_month: str | None = None,
 ) -> list[DiscoveredReply]:
     """Discover the inbound replies that belong to our collection requests.
 
@@ -163,6 +164,11 @@ def discover_replies(
         messages in those threads are considered.
     request_message_ids:
         The message ids of the original requests.  These are excluded.
+    reporting_month:
+        ``YYYY-MM``.  Without thread ids the search falls back to the
+        subject; the month label (for example "November 2026") is then
+        required too, so that a reply about another month is not picked
+        up.  Both the request and the correction subjects carry it.
     """
     after_date = (
         datetime.now(timezone.utc) - timedelta(days=days)
@@ -181,12 +187,15 @@ def discover_replies(
                 )
             )
     else:
-        candidates = set(
-            list_message_ids(
-                service,
-                f'in:inbox after:{after_date} "{REQUEST_SUBJECT_MARKER}"',
+        query = f'in:inbox after:{after_date} "{REQUEST_SUBJECT_MARKER}"'
+
+        if reporting_month:
+            label = datetime.strptime(reporting_month, "%Y-%m").strftime(
+                "%B %Y"
             )
-        )
+            query += f' subject:"{label}"'
+
+        candidates = set(list_message_ids(service, query))
 
     replies: list[DiscoveredReply] = []
 

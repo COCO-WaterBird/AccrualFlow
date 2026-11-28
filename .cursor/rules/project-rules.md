@@ -17,7 +17,7 @@ relationship with the Finance Product Owner.  This file governs how the
 | Reporting | 9 read-only SQL views | `vw_pbi_*` |
 | API | FastAPI | Read only endpoints |
 | Frontend | **One self-contained HTML file** | `backend/app/static/dashboard.html` |
-| Orchestration | Airflow 3 (Docker) | `accrualflow_daily_monitoring` |
+| Orchestration | Airflow 3 (Docker) | `accrualflow_monthly_kickoff` + `accrualflow_daily_monitoring` |
 | Tests | pytest, in `.venv` | `.venv/bin/python -m pytest` |
 
 **There is no React, no node_modules, no build step.**  The dashboard is

@@ -219,6 +219,7 @@ backend/
     population/<YYYY-MM>/excluded_departments.csv
     population/<YYYY-MM>/excluded_po_lines.csv
     reports/<YYYY-MM>/CapEx_Completion_Master_<YYYY-MM>.xlsx
+airflow/dags/accrualflow_monthly_kickoff.py
 airflow/dags/accrualflow_daily_monitoring.py
 scripts/dry_run_e2e.py                   # offline end-to-end dry run
 scripts/freeze_population.py             # freeze the expected population
@@ -404,31 +405,55 @@ GET /api/v1/dashboard/population_closed_lines?reporting_month=2026-11
 
 ---
 
-## 10. The Airflow DAG
+## 10. The Airflow DAGs
 
-`accrualflow_daily_monitoring` runs daily at 09:00 Pacific.
+The cycle runs as two DAGs, because it has two rhythms.
+
+`accrualflow_monthly_kickoff` is triggered manually, once per reporting
+month, from the dashboard:
 
 ```
 resolve_reporting_period
+  → sync_erp_snapshot
+  → freeze_expected_population
   → dispatch_collection_requests
+```
+
+`accrualflow_daily_monitoring` runs daily at 09:00 Pacific
+(`0 9 * * *`, `catchup=False`) on the live frozen period, and is skipped
+while no period is frozen:
+
+```
+resolve_monitored_period
   → discover_replies
   → register_and_deduplicate
   → archive_raw_emails_and_attachments
   → parse_validate_and_persist
   → generate_correction_workbooks_and_drafts
-  → update_department_status
   → export_master_excel
+  → update_department_status
   → mark_data_ready
 ```
 
-`dispatch_collection_requests` is idempotent: it updates the existing
-`email_requests` row for a department instead of creating a second request.
-The outbound thread ids it stores are the correlation key for the replies.
+`dispatch_collection_requests` sends each department's request once: a
+department whose request is already `SENT` is skipped, and a `SENT` row is
+never overwritten. The outbound thread ids it stores are the correlation key
+for the replies.
 
-Every task is retry safe. The Gmail message id is the idempotency key, so a
-repeated run never creates a second submission. A single corrupt workbook
-never blocks the other messages: each message is processed inside its own
-`try/except` and the failures are collected.
+Every task is retry safe. The Gmail message id is the idempotency key: a
+message is finished once it reaches a final processing status (`PERSISTED`,
+`FAILED`, `SKIPPED_*`), so a repeated run never creates a second submission,
+and a message interrupted part-way is picked up again by the next run. A
+single corrupt workbook never blocks the other messages: each message is
+processed inside its own `try/except` and the failures are collected.
+
+A correction request answers a submission: a department gets one only when
+its current submission is newer than its last correction request.
+
+The department status is computed after the Master Excel export, because a
+department is only `COMPLETED` once the export of the month exists. A
+message that could not be archived or processed keeps the period from being
+marked ready.
 
 Only identifiers and paths travel through XCom — never binary payloads.
 

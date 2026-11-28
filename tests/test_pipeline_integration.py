@@ -405,6 +405,71 @@ def test_duplicate_message_creates_one_submission(clean_month, tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# The DAG registers a message in one task and processes it in the next.
+# Registration alone must not make the message look finished.
+# ---------------------------------------------------------------------------
+def test_a_message_registered_by_the_dag_is_still_processed(
+    clean_month, tmp_path
+):
+    from backend.app.services.completion_pipeline_service import (
+        process_inbound_message,
+    )
+    from backend.app.services.submission_persistence_service import (
+        register_gmail_message,
+    )
+
+    _seed_population(clean_month, count=1)
+
+    workbook = _build_workbook(
+        tmp_path, [("PO00001", 1, 0.45, "0%", None)]
+    )
+    message = _fake_gmail_message(
+        "msg_dag_registered", "reply.xlsx", workbook, "CapEx Completion Update"
+    )
+
+    should_process, _ = register_gmail_message(
+        gmail_message_id="msg_dag_registered",
+        reporting_month=clean_month,
+        claim=False,
+    )
+    assert should_process is True
+
+    result = process_inbound_message(
+        gmail_message_id="msg_dag_registered",
+        reporting_month=clean_month,
+        raw_bytes=b"raw bytes",
+        message=message,
+        subject="CapEx Completion Update",
+    )
+
+    assert result.status == "PERSISTED"
+
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT attempts, sender_address
+                FROM gmail_message_processing
+                WHERE gmail_message_id = 'msg_dag_registered'
+                """
+            )
+            row = cur.fetchone()
+
+    # Registration is not an attempt; the processing is.
+    assert row["attempts"] == 1
+    # The details the bare registration lacked were filled in.
+    assert row["sender_address"] is not None
+
+    # Once finished, the message is never processed again.
+    again, _ = register_gmail_message(
+        gmail_message_id="msg_dag_registered",
+        reporting_month=clean_month,
+        claim=False,
+    )
+    assert again is False
+
+
+# ---------------------------------------------------------------------------
 # 21. Department cannot be COMPLETED with unresolved lines
 # ---------------------------------------------------------------------------
 def test_department_is_not_completed_with_missing_lines(clean_month, tmp_path):

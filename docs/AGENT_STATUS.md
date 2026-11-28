@@ -1,6 +1,6 @@
 # AccrualFlow — Agent Status
 
-**Last updated:** 2026-11-17
+**Last updated:** 2026-11-27
 **Owner:** Finance Product Owner
 **Agent role:** Technical Lead / Project Manager
 
@@ -8,24 +8,54 @@
 
 ## 1. Current task
 
-**Apply the owner's PO status scope (D-1) and keep the excluded lines
-visible to finance.**
+**Split the monthly cycle into two Airflow DAGs and fix the Airflow wiring
+bugs** (2026-11-27).
 
-Status: **complete.** The population for `2026-11` was re-frozen under the
-`Open`-only scope (500 → **476** lines), the 24 filtered lines were
-written onto the exclusion ledger, and they are visible in the Master
-Excel, in a CSV, in the database and on **Power BI Page 6**. The
-mid-month closure rule is implemented and covered by tests, and it
-activates by itself from the second ERP import onwards.
+Status: **complete and verified in Docker** (2026-11-27). Both DAGs load
+with no import errors; `scripts/run_dag_test.sh 2098-11` ran the kickoff and
+the monitoring end to end with DRY_RUN forced on:
+`RECONCILE: expected=476 | accepted=72 | export=476 | reconciled=True |
+data_ready=True`, all 9 stages SUCCESS. The full suite against the database:
+**288 passed**.
 
-The Gmail OAuth blocker is **cleared** — the account was re-authorised
-and a fresh token is in place. The full DAG was then run end to end and
-all ten tasks passed.
+**Production-adjacent event — recorded per AGENTS.md rule 5.** The existing
+`accrualflow_daily_monitoring` DAG id was already unpaused, so the new
+09:00 schedule fired one run (`scheduled__2026-11-27T17:00:00+00:00`) against
+the **live month 2026-11** as soon as the processor picked it up. It was
+paused within about a minute. With `ACCRUALFLOW_DRY_RUN=true`, it ran
+`resolve_monitored_period`, `discover_replies`, `register_and_deduplicate`
+and `archive_raw_emails_and_attachments`, then stopped. It sent nothing and
+created no submission (`department_submissions` for 2026-11: 0). Its only
+new write is the `DISCOVER` stage row; the one reply it found
+(`1a1c6bf760e71881`) was already registered and archived on 2026-11-16 and
+has sat at `DISCOVERED` since then — the "no reply is ever parsed" bug.
+The DAG stays **paused** until the owner says otherwise.
 
-A **web dashboard** was added on 2026-11-17, because Power BI is
-Microsoft's own software and is not part of this repository. It reads
-the same nine reporting views that Power BI reads, so the two can never
-disagree. See section 2.9.
+- `accrualflow_monthly_kickoff` — manual, once per month: ERP snapshot,
+  freeze, collection requests. The dashboard button triggers it.
+- `accrualflow_daily_monitoring` — daily at 09:00 Pacific: replies,
+  validation, corrections, Master Excel, data-ready gate. MVP §10 always
+  said "daily at 09:00"; the code had `schedule=None`.
+
+Bugs fixed on the way:
+
+| # | Bug | Fix |
+|---|---|---|
+| 1 | **No reply was ever parsed by the DAG.** `register_and_deduplicate` registered each message, then `process_inbound_message` registered it again, got "not new" and returned `SKIPPED_DUPLICATE`. | A message is finished only at a final status (`TERMINAL_PROCESSING_STATUSES`); the DAG registers with `claim=False`. |
+| 2 | A message that failed part-way was skipped forever. | Same fix: an unfinished message is reclaimed by the next run. |
+| 3 | A retry or re-trigger re-sent the collection emails and overwrote the thread ids. | Dispatch skips departments already `SENT`; a `SENT` row is never overwritten. |
+| 4 | A Gmail send failure was recorded as `DRY_RUN`. | Recorded as `FAILED`; the task fails and the retry sends only what is missing. |
+| 5 | Outside DRY_RUN the correction task crashed on `draft.submitted_at`, and never sent anything. | `send_correction_draft` is called; status `SENT`/`FAILED`; savepoint per department. |
+| 6 | A daily run would have re-sent the same correction every day. | A correction is only prepared for a submission newer than the last correction request. |
+| 7 | The department status ran in parallel with the export, so no department could reach `COMPLETED` on a first run. | export → status → data ready. |
+| 8 | The first stage of a new month failed on the `reporting_periods` foreign key. | `start_stage` creates the period first. |
+| 9 | The month was taken from the UTC logical date (Nov 30 evening → December). | Converted to Pacific time first (`backend/app/core/reporting_period.py`). |
+| 10 | Archive failures were dropped; the period could be marked ready without them. | Returned and checked by `mark_data_ready`. |
+| 11 | A failed `email_requests` lookup silently widened reply discovery to a 30-day subject search across months. | The lookup failure fails the task; the subject fallback requires the month label. |
+| 12 | The dispatch progress record always said `dry_run: true`. | The real setting is recorded. |
+| 13 | `/api/v1/archives/{id}/eml` returned 403 for every DAG-written archive (container path vs host path). | `resolve_data_path()` maps container paths onto the host data root. |
+| 14 | `scripts/run_dag_test.sh` inherited the container's `DRY_RUN`. | Forces `ACCRUALFLOW_DRY_RUN=true`; runs kickoff then monitoring. |
+| 15 | The trigger did not check for an active run; an unreachable Airflow answered 400. | Refuses while a kickoff run is active; 503 when Airflow is unreachable. |
 
 ---
 
@@ -313,6 +343,10 @@ Department_Summary:
 | 6 | Import the ERP a second time so the mid-month closure rule has a status history to read | Agent / ERP owner |
 | 7 | Publish the repository update | Agent |
 | 8 | ~~Owner wants to see the dashboard~~ — **done: the web dashboard is live at `/dashboard/dashboard.html`** | Done 2026-11-17 |
+| 9 | ~~Run both DAGs in Docker against `2098-11`~~ — **done 2026-11-27: all 9 stages SUCCESS, `data_ready=True`, nothing sent** | Done |
+| 10 | ~~Run the integration suite against the database~~ — **done: 288 passed** | Done |
+| 11 | Unpause `accrualflow_daily_monitoring` so it processes the live month every morning (it will parse the 2026-11-16 reply) | Owner approval — it writes to the live month |
+| 12 | Build the correction reminder (D-4) once the owner sets the wait and the maximum number of reminders | Owner decision, then agent |
 
 ### 2.7 Power BI Page 6 — the population scope (D-2, resolved)
 
@@ -631,3 +665,7 @@ identical to the local commit, and the credential backup folder is absent.
 | 2026-11-27 | **The README was written.** The repository had no entry point — a new reader had to read the MVP document, the agent status file and the project rules to learn what AccrualFlow does. The README states the business contract (the percentage table, the frozen population rules, the month-over-month baseline), the setup from an empty machine, the monthly cycle, the reporting layer and the safety rules that protect the money. |
 | 2026-11-27 | **The dashboard launcher was fixed.** `scripts/start_dashboard.sh` hardcoded one developer's absolute path (`/Users/zhangke/Documents/GitHub/AccrualFlow`), so it only worked on that machine. It now resolves its own directory, so the repository works for anyone who clones it. |
 | 2026-11-27 | **Pushed to GitHub** — commit `066ea42` on `main`. |
+| 2026-11-27 | **Code review.** No change; findings recorded in this conversation: unused modules (the old `reminder_*` chain, `gmail_send_service`, `gmail_capex_test_service`, `email_provider`), committed backup files in `mock-erp/backups/`, and correctness bugs in the DAG and the submission pipeline. |
+| 2026-11-27 | **Verified in Docker.** Both DAGs ran end to end against `2098-11`, DRY_RUN forced: all 9 stages SUCCESS, `RECONCILE: expected=476 | accepted=72 | export=476 | reconciled=True | data_ready=True`. Full suite against the database: **288 passed**. Two more fixes: the reconcile counted 4 accepted lines outside the frozen population (76 vs the Master Excel's 72), and `run_dag_test.sh` printed a stale RECONCILE line from an older real run's log file (`airflow dags test` logs to stdout only). The mock ERP start-up step was missing from the README. One scheduled run touched the live month 2026-11 before the DAG was paused; see section 1. |
+| 2026-11-27 | **D-3 resolved by the owner** — a revision after "ready" counts (option A, already in force). **D-4 decided in principle** — remind automatically; the wait and the maximum are still to be set. |
+| 2026-11-27 | **Two DAGs, and the Airflow wiring bugs fixed** (section 1). Verified: both DAGs load in a clean Airflow 3.0.0 `DagBag` with no import errors, the monitoring timetable is `0 9 * * *` in America/Los_Angeles (next run 17:00 UTC = 09:00 PST), and the task graph is export → status → data ready. Test suite without a database: 162 → **185 passed**. Not yet run: the Docker stack and the integration suite (Docker was not running). |

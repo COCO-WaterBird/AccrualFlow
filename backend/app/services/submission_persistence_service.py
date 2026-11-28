@@ -314,6 +314,22 @@ def previous_month_of(reporting_month: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+# The processing statuses after which a message is never processed again.
+#
+# FAILED is final on purpose: it is only written for a definite verdict
+# about the message itself (no usable attachment, an unreadable
+# workbook, an unknown department), and processing it again would give
+# the same verdict.  An unexpected error part-way leaves the message at
+# an intermediate status, and the next run picks it up again.
+TERMINAL_PROCESSING_STATUSES = (
+    "PERSISTED",
+    "FAILED",
+    "SKIPPED_ORIGINAL_REQUEST",
+    "SKIPPED_UNAUTHORIZED",
+    "SKIPPED_DUPLICATE",
+)
+
+
 def register_gmail_message(
     gmail_message_id: str,
     reporting_month: str,
@@ -322,12 +338,26 @@ def register_gmail_message(
     recipient_address: str | None = None,
     subject: str | None = None,
     message_date: Any = None,
+    claim: bool = True,
 ) -> tuple[bool, int | None]:
-    """Register an inbound Gmail message.
+    """Register an inbound Gmail message and claim it for processing.
 
-    Returns ``(is_new, processing_id)``.  ``is_new`` is False when the
-    message was already registered, in which case the pipeline must not
-    process it again.
+    Returns ``(should_process, processing_id)``.  ``should_process`` is
+    False only when the message already reached a final status
+    (``TERMINAL_PROCESSING_STATUSES``), in which case the pipeline must
+    not process it again.
+
+    A message that was registered but never reached a final status -
+    the run died part-way, or an archive step failed - is handed back for
+    processing and its ``attempts`` counter is increased.  Registration
+    alone therefore never makes a message look finished.  That matters
+    twice over: the DAG registers a message in one task and processes it
+    in the next, and a message interrupted by a transient error must be
+    picked up again by the next run instead of being lost.
+
+    ``claim=False`` only registers and checks: it does not count a new
+    processing attempt.  The DAG's registration task uses it, so that
+    ``attempts`` counts processing attempts, not registrations.
     """
     month = _month_start(reporting_month)
 
@@ -338,9 +368,10 @@ def register_gmail_message(
                 INSERT INTO gmail_message_processing (
                     gmail_message_id, gmail_thread_id,
                     reporting_month, sender_address,
-                    recipient_address, subject, message_date
+                    recipient_address, subject, message_date,
+                    attempts
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (gmail_message_id) DO NOTHING
                 RETURNING processing_id
                 """,
@@ -352,23 +383,55 @@ def register_gmail_message(
                     recipient_address,
                     subject,
                     message_date,
+                    1 if claim else 0,
                 ),
             )
             record = cur.fetchone()
 
-            if record is None:
-                cur.execute(
-                    """
-                    SELECT processing_id
-                    FROM gmail_message_processing
-                    WHERE gmail_message_id = %s
-                    """,
-                    (gmail_message_id,),
-                )
-                existing = cur.fetchone()
-                return False, existing["processing_id"] if existing else None
+            if record is not None:
+                return True, record["processing_id"]
 
-            return True, record["processing_id"]
+            # Already registered.  Reclaim it unless it is finished, and
+            # fill in the details an earlier, bare registration left out.
+            cur.execute(
+                """
+                UPDATE gmail_message_processing
+                SET attempts = attempts + CASE WHEN %s THEN 1 ELSE 0 END,
+                    gmail_thread_id = COALESCE(gmail_thread_id, %s),
+                    sender_address = COALESCE(sender_address, %s),
+                    recipient_address = COALESCE(recipient_address, %s),
+                    subject = COALESCE(subject, %s),
+                    message_date = COALESCE(message_date, %s)
+                WHERE gmail_message_id = %s
+                  AND NOT (processing_status = ANY(%s))
+                RETURNING processing_id
+                """,
+                (
+                    claim,
+                    gmail_thread_id,
+                    sender_address,
+                    recipient_address,
+                    subject,
+                    message_date,
+                    gmail_message_id,
+                    list(TERMINAL_PROCESSING_STATUSES),
+                ),
+            )
+            reclaimed = cur.fetchone()
+
+            if reclaimed is not None:
+                return True, reclaimed["processing_id"]
+
+            cur.execute(
+                """
+                SELECT processing_id
+                FROM gmail_message_processing
+                WHERE gmail_message_id = %s
+                """,
+                (gmail_message_id,),
+            )
+            existing = cur.fetchone()
+            return False, existing["processing_id"] if existing else None
 
 
 def update_gmail_processing(

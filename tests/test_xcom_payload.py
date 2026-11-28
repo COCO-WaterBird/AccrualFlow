@@ -26,7 +26,10 @@ from backend.app.core.xcom_payload import as_dict, as_list, as_str
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DAG_FILE = PROJECT_ROOT / "airflow" / "dags" / "accrualflow_daily_monitoring.py"
+DAG_DIR = PROJECT_ROOT / "airflow" / "dags"
+DAG_FILE = DAG_DIR / "accrualflow_daily_monitoring.py"
+KICKOFF_FILE = DAG_DIR / "accrualflow_monthly_kickoff.py"
+DAG_FILES = (KICKOFF_FILE, DAG_FILE)
 
 
 # ---------------------------------------------------------------------------
@@ -125,7 +128,14 @@ def test_as_str_does_not_mangle_non_json_strings():
 
 
 def _dag_source() -> str:
-    return DAG_FILE.read_text(encoding="utf-8")
+    """Both DAG files, as one module.
+
+    The kickoff and the monitoring DAG share the same payload rules, so
+    the checks below run over both.
+    """
+    return "\n\n".join(
+        path.read_text(encoding="utf-8") for path in DAG_FILES
+    )
 
 
 def _is_task(node: ast.FunctionDef) -> bool:
@@ -248,7 +258,9 @@ def test_dag_imports_the_normalisation_helper():
 # ---------------------------------------------------------------------------
 
 
-def _run_mark_data_ready_body(period, export, counts, outcome=None):
+def _run_mark_data_ready_body(
+    period, export, counts, outcome=None, archive=None
+):
     """Execute the reconciliation body of ``mark_data_ready``.
 
     The database access is replaced by the supplied ``counts`` so that the
@@ -259,8 +271,9 @@ def _run_mark_data_ready_body(period, export, counts, outcome=None):
     period = as_dict(period, "mark_data_ready.period")
     export = as_dict(export, "mark_data_ready.export")
     outcome = as_dict(outcome, "mark_data_ready.outcome")
+    archive = as_dict(archive, "mark_data_ready.archive")
 
-    failed = outcome.get("failed") or []
+    failed = (outcome.get("failed") or []) + (archive.get("failed") or [])
     processed = outcome.get("processed") or []
 
     reconciled = (
@@ -385,6 +398,31 @@ def test_a_complete_collection_is_reported_as_ready():
     assert result["processed_count"] == 1
 
 
+def test_a_message_that_could_not_be_archived_is_not_ready():
+    """An archive failure means a department's data is missing."""
+    result = _run_mark_data_ready_body(
+        PERIOD_PAYLOAD,
+        EXPORT_PAYLOAD,
+        COUNTS,
+        {"processed": [{"message_id": "m1"}], "failed": []},
+        {"archived": ["m1"], "failed": [{"message_id": "m2"}]},
+    )
+
+    assert result["reconciled"] is True
+    assert result["data_ready"] is False
+    assert result["failed_count"] == 1
+
+
+def test_the_readiness_gate_mirrors_the_dag():
+    """The helper above must stay in step with the real task body."""
+    source = _dag_source()
+
+    assert (
+        'failed = (outcome.get("failed") or []) + '
+        '(archive.get("failed") or [])'
+    ) in source
+
+
 def test_a_count_mismatch_is_never_ready():
     result = _run_mark_data_ready_body(
         PERIOD_PAYLOAD,
@@ -399,12 +437,16 @@ def test_a_count_mismatch_is_never_ready():
 
 def test_the_dag_passes_the_outcome_to_the_readiness_gate():
     """The gate can only work if the outcome actually reaches it."""
-    source = DAG_FILE.read_text(encoding="utf-8")
+    source = _dag_source()
 
     assert re.search(
-        r"mark_data_ready\(\s*\w+\s*,\s*\w+\s*,\s*outcome\s*\)",
+        r"mark_data_ready\(\s*\w+\s*,\s*\w+\s*,\s*outcome\s*,"
+        r"\s*archive\s*,\s*statuses\s*\)",
         source,
-    ), "the readiness gate must receive the collection outcome"
+    ), (
+        "the readiness gate must receive the collection outcome, the "
+        "archive failures and the department status"
+    )
 
 
 def test_the_export_depends_on_the_collection_outcome():
@@ -413,17 +455,17 @@ def test_the_export_depends_on_the_collection_outcome():
     Without this dependency the export publishes a workbook that covers
     every expected line while containing no submitted data at all.
     """
-    source = DAG_FILE.read_text(encoding="utf-8")
+    source = _dag_source()
 
     assert re.search(
-        r"export_master_excel\(\s*\w+\s*,\s*outcome\s*\)",
+        r"export_master_excel\(\s*\w+\s*,\s*outcome\s*,",
         source,
     ), "the export must receive the collection outcome"
 
 
 def test_the_export_normalises_the_outcome_payload():
     """The outcome may arrive as JSON text."""
-    source = DAG_FILE.read_text(encoding="utf-8")
+    source = _dag_source()
 
     assert 'as_dict(outcome, "export_master_excel.outcome")' in source
 
@@ -434,7 +476,7 @@ def test_the_export_normalises_the_outcome_payload():
 
 def _task_functions() -> dict:
     """Every task function of the DAG, by name."""
-    tree = ast.parse(DAG_FILE.read_text(encoding="utf-8"))
+    tree = ast.parse(_dag_source())
 
     return {
         node.name: node
@@ -445,7 +487,7 @@ def _task_functions() -> dict:
 
 def _reads_legal_entity(node) -> bool:
     body = ast.get_source_segment(
-        DAG_FILE.read_text(encoding="utf-8"), node
+        _dag_source(), node
     ) or ""
     return "legal_entity\"]" in body or "legal_entity']" in body
 
@@ -473,6 +515,7 @@ def test_a_task_that_needs_the_legal_entity_passes_it_on():
 
     for name in (
         "resolve_reporting_period",
+        "resolve_monitored_period",
         "sync_erp_snapshot",
         "freeze_expected_population",
     ):
@@ -494,7 +537,10 @@ def test_the_period_carries_the_legal_entity_to_every_task_that_needs_it():
     for name, node in functions.items():
         if not _reads_legal_entity(node):
             continue
-        if name in ("accrualflow_daily_monitoring",):
+        if name in (
+            "accrualflow_daily_monitoring",
+            "accrualflow_monthly_kickoff",
+        ):
             continue
 
         assert _returns_legal_entity(node) or name in (
@@ -505,6 +551,8 @@ def test_the_period_carries_the_legal_entity_to_every_task_that_needs_it():
             "generate_correction_workbooks_and_drafts",
             "update_department_status",
             "export_master_excel",
+            # A helper of update_department_status; it gets its period.
+            "_evaluate_departments",
         ), f"{name} reads the legal entity but it cannot reach it"
 
 
@@ -512,26 +560,7 @@ def test_the_period_carries_the_legal_entity_to_every_task_that_needs_it():
 # The reporting month of a manual run
 # ---------------------------------------------------------------------------
 
-def _load_dag_helper(name: str):
-    """Load one module level function out of the DAG file.
-
-    The DAG imports ``airflow.sdk``, which is only installed inside the
-    Airflow image, so the function is compiled on its own instead.
-    """
-    source = DAG_FILE.read_text(encoding="utf-8")
-    tree = ast.parse(source)
-
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and node.name == name:
-            module = ast.Module(
-                body=[node],
-                type_ignores=[],
-            )
-            namespace = {"re": re}
-            exec(compile(module, str(DAG_FILE), "exec"), namespace)
-            return namespace[name]
-
-    raise AssertionError(f"{name} is not a module level function of the DAG")
+from backend.app.core.reporting_period import conf_month, named_month  # noqa: E402
 
 
 def test_the_run_month_is_read_from_the_flat_params():
@@ -541,39 +570,40 @@ def test_the_run_month_is_read_from_the_flat_params():
     ``conf`` key.  Reading only the nested form would lose the month
     and the run would collect the wrong period.
     """
-    helper = _load_dag_helper("_conf_reporting_month")
-
-    assert helper({"reporting_month": "2098-11"}) == "2098-11"
+    assert conf_month({"reporting_month": "2098-11"}) == "2098-11"
 
 
 def test_the_run_month_is_read_from_the_nested_conf():
     """The raw run configuration carries the month as well."""
-    helper = _load_dag_helper("_conf_reporting_month")
-
-    assert helper({"conf": {"reporting_month": "2098-11"}}) == "2098-11"
+    assert conf_month({"conf": {"reporting_month": "2098-11"}}) == "2098-11"
 
 
 def test_a_run_without_a_month_has_none():
-    helper = _load_dag_helper("_conf_reporting_month")
-
-    assert helper({}) is None
-    assert helper(None) is None
+    assert conf_month({}) is None
+    assert conf_month(None) is None
 
 
 def test_a_malformed_run_month_is_rejected():
     """A wrong month must fail loudly, not fall back to today."""
-    helper = _load_dag_helper("_conf_reporting_month")
+    with pytest.raises(ValueError):
+        conf_month({"reporting_month": "2026-13"})
 
     with pytest.raises(ValueError):
-        helper({"reporting_month": "2026-13"})
-
-    with pytest.raises(ValueError):
-        helper({"reporting_month": "November"})
+        conf_month({"reporting_month": "November"})
 
 
-def test_the_run_month_is_read_from_the_dag_run_configuration():
-    """The task reads the month from the params and from the run conf."""
-    source = DAG_FILE.read_text(encoding="utf-8")
+def test_the_run_month_is_read_from_the_dag_run_configuration(monkeypatch):
+    """The month is found in the raw ``dag_run.conf`` too."""
+    monkeypatch.delenv("ACCRUALFLOW_REPORTING_MONTH", raising=False)
 
-    assert "dag_run" in source
-    assert "_conf_reporting_month" in source
+    class FakeDagRun:
+        conf = {"reporting_month": "2098-11"}
+
+    assert named_month({"params": {}, "dag_run": FakeDagRun()}) == "2098-11"
+
+
+def test_both_dags_resolve_the_month_through_the_shared_module():
+    source = _dag_source()
+
+    assert "from backend.app.core.reporting_period import run_month" in source
+    assert "from backend.app.core.reporting_period import named_month" in source

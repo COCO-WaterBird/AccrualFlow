@@ -26,7 +26,10 @@ from __future__ import annotations
 import re
 from datetime import date
 
-from backend.app.services.submission_persistence_service import connect
+from backend.app.services.submission_persistence_service import (
+    connect,
+    ensure_reporting_period,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -107,8 +110,15 @@ def start_stage(
 
     A retried stage replaces its row, so the progress view always shows
     the current attempt rather than a stale one.
+
+    The stage row references ``reporting_periods``.  The first stage of a
+    new month runs before the population freeze creates that row, so it
+    is created here first; otherwise the first run of every new month
+    would fail on the foreign key before any work was done.
     """
     month = _month_start(reporting_month)
+
+    ensure_reporting_period(month[:7])
 
     with connect() as conn:
         with conn.cursor() as cur:
@@ -166,6 +176,39 @@ def finish_stage(
                     stage,
                 ),
             )
+
+
+def stage_recorder(
+    stage: str,
+    reporting_month: str,
+    dag_run_id: str | None = None,
+):
+    """Mark a stage as running and return the function that finishes it.
+
+    The stage is marked as running before the work starts.  The returned
+    ``finish(status, detail, error_message)`` records the outcome.  A
+    failure to write the outcome is logged, never raised: the progress
+    ledger must not break the pipeline it describes.
+    """
+    start_stage(reporting_month, stage, dag_run_id=dag_run_id)
+
+    def finish(
+        status: str = STATUS_SUCCESS,
+        detail: dict | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        try:
+            finish_stage(
+                reporting_month,
+                stage,
+                status=status,
+                detail=detail,
+                error_message=error_message,
+            )
+        except Exception as exc:  # noqa: BLE001
+            print(f"PROGRESS LEDGER WRITE FAILED ({stage}): {exc}")
+
+    return finish
 
 
 def _dump_json(value: dict) -> str:

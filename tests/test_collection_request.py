@@ -215,3 +215,152 @@ def test_the_request_is_confirmed_only_after_the_api_returns(tmp_path):
     assert failed.sent is False
     assert failed.error_message is not None
     assert failed.gmail_message_id is None
+
+# ---------------------------------------------------------------------------
+# The recorded status and the retry safety of the dispatch
+# ---------------------------------------------------------------------------
+
+
+def _request(tmp_path, dry_run: bool):
+    return prepare_request(
+        reporting_month="2026-11",
+        legal_entity="2000",
+        department_id="2000-100",
+        department_name="Manufacturing Engineering",
+        cost_center="2000-100",
+        recipient="alex.chen@example.com",
+        rows=_rows(3),
+        output_dir=tmp_path,
+        dry_run=dry_run,
+    )
+
+
+def test_a_failed_send_is_recorded_as_failed_not_as_a_dry_run(tmp_path):
+    from backend.app.services.collection_request_service import request_status
+
+    request = _request(tmp_path, dry_run=False)
+    request.error_message = "RuntimeError: transport failure"
+
+    assert request_status(request) == "FAILED"
+
+
+def test_a_sent_and_a_dry_run_request_keep_their_status(tmp_path):
+    from backend.app.services.collection_request_service import request_status
+
+    sent = _request(tmp_path, dry_run=False)
+    sent.sent = True
+
+    assert request_status(sent) == "SENT"
+    assert request_status(_request(tmp_path, dry_run=True)) == "DRY_RUN"
+
+
+class _FakeCursor:
+    """Answers the department query of ``dispatch_collection_requests``."""
+
+    def __init__(self, departments, lines):
+        self._departments = departments
+        self._lines = lines
+        self._result = []
+
+    def execute(self, sql, params=None):
+        if "GROUP BY" in sql:
+            self._result = self._departments
+        else:
+            self._result = self._lines
+
+    def fetchall(self):
+        return list(self._result)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class _FakeConnection:
+    def __init__(self, cursor):
+        self._cursor = cursor
+
+    def cursor(self):
+        return self._cursor
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_a_retry_never_emails_a_department_twice(monkeypatch, tmp_path):
+    """A department whose request was already SENT is skipped.
+
+    The DAG task has retries.  Without this guard a failure part-way
+    through the loop would re-send to every department before it.
+    """
+    from backend.app.services import collection_request_service as service
+
+    departments = [
+        {
+            "department_id": "2000-100",
+            "department_name": "Manufacturing Engineering",
+            "cost_center": "2000-100",
+            "authorized_email": "alex.chen@example.com",
+            "line_count": 1,
+        },
+        {
+            "department_id": "2000-200",
+            "department_name": "Facilities",
+            "cost_center": "2000-200",
+            "authorized_email": "sam.lee@example.com",
+            "line_count": 1,
+        },
+    ]
+
+    cursor = _FakeCursor(departments, _rows(1))
+    monkeypatch.setattr(service, "connect", lambda: _FakeConnection(cursor))
+    monkeypatch.setattr(
+        service, "already_sent_cost_centers", lambda *args: {"2000-100"}
+    )
+
+    sent_to: list = []
+    recorded: list = []
+
+    from dataclasses import replace
+
+    template = _request(tmp_path, dry_run=False)
+
+    def fake_prepare(**kwargs):
+        return replace(
+            template,
+            department_id=kwargs["department_id"],
+            cost_center=kwargs["cost_center"],
+            recipient=kwargs["recipient"],
+        )
+
+    def fake_send(request):
+        sent_to.append(request.cost_center)
+        request.sent = True
+        return request
+
+    monkeypatch.setattr(service, "prepare_request", fake_prepare)
+    monkeypatch.setattr(service, "send_request", fake_send)
+    monkeypatch.setattr(service, "record_request", recorded.append)
+
+    results = service.dispatch_collection_requests("2026-11", "2000")
+
+    assert sent_to == ["2000-200"]
+    assert [item["cost_center"] for item in results] == ["2000-100", "2000-200"]
+    assert results[0]["already_sent"] is True
+    assert [request.cost_center for request in recorded] == ["2000-200"]
+
+
+def test_a_sent_request_row_is_never_overwritten():
+    """The thread id of a SENT request is the key the replies match on."""
+    import inspect
+
+    from backend.app.services.collection_request_service import record_request
+
+    assert "WHERE email_requests.status <> 'SENT'" in inspect.getsource(
+        record_request
+    )
