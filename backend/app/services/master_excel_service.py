@@ -15,7 +15,9 @@ Sheets
 ``Department_Summary``
     Per department counts and the completion rate.
 ``Email_Audit_Log``
-    One row per archived message with the full evidence chain.
+    One row per archived message with the full evidence chain, including
+    the text the department wrote in its reply (read from the archived EML,
+    without the quoted original message).
 """
 
 from __future__ import annotations
@@ -41,8 +43,10 @@ from backend.app.core.config import (
     DB_USER,
     REPORT_DIR,
     ensure_runtime_dirs,
+    resolve_data_path,
 )
 from backend.app.core.deterministic_xlsx import write_canonical_xlsx
+from backend.app.services.email_archive_service import extract_reply_text
 from backend.app.services.submission_persistence_service import _month_start
 
 
@@ -139,6 +143,7 @@ AUDIT_HEADERS = [
     "Sender",
     "Recipient",
     "Message Date",
+    "Reply Text",
     "Gmail Message ID",
     "Thread ID",
     "EML Archive Path",
@@ -662,6 +667,7 @@ def build_master_workbook(
             row["sender_address"],
             row["recipient_address"],
             _as_text(row["message_date"]),
+            _reply_text(row["eml_path"]),
             row["gmail_message_id"],
             row["gmail_thread_id"],
             row["eml_path"],
@@ -673,7 +679,12 @@ def build_master_workbook(
 
     _style_header(audit_sheet)
     audit_last_row = max(2, audit_sheet.max_row)
-    _set_widths(audit_sheet, [16, 26, 16, 46, 30, 30, 22, 22, 22, 52, 52, 34, 18, 20])
+    _set_widths(audit_sheet, [16, 26, 16, 46, 30, 30, 22, 60, 22, 22, 52, 52, 34, 18, 20])
+    reply_column = AUDIT_HEADERS.index("Reply Text") + 1
+    for (cell,) in audit_sheet.iter_rows(
+        min_row=2, min_col=reply_column, max_col=reply_column
+    ):
+        cell.alignment = Alignment(wrap_text=True, vertical="top")
     audit_sheet.freeze_panes = "A2"
     audit_sheet.auto_filter.ref = audit_sheet.dimensions
 
@@ -822,6 +833,24 @@ def _append_excluded_departments(
         })
 
     return summary
+
+
+# Shown in "Reply Text" when the archived EML cannot be read, so a missing
+# piece of evidence is visible instead of looking like an empty reply.
+EML_NOT_FOUND_TEXT = "[EML archive not found]"
+
+
+def _reply_text(eml_path: str | None) -> str | None:
+    """Return the reply text of one archived message."""
+    if not eml_path:
+        return None
+
+    try:
+        raw_bytes = resolve_data_path(eml_path).read_bytes()
+    except OSError:
+        return EML_NOT_FOUND_TEXT
+
+    return extract_reply_text(raw_bytes) or None
 
 
 def _as_text(value) -> str | None:

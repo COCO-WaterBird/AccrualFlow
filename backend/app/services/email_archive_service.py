@@ -329,6 +329,103 @@ def raw_attachment_payloads(raw_bytes: bytes | None) -> dict[str, list[bytes]]:
     return payloads
 
 
+# Excel stores at most 32,767 characters in one cell.
+MAX_REPLY_TEXT_LENGTH = 32000
+
+# The line that introduces the quoted original message.
+_QUOTE_HEADER_PATTERNS = (
+    re.compile(r"^-{2,}\s*Original Message\s*-{2,}", re.IGNORECASE),
+    re.compile(r"^-{2,}\s*Forwarded message\s*-{2,}", re.IGNORECASE),
+    re.compile(r"^_{10,}\s*$"),  # Outlook's separator above "From:"
+    re.compile(r"^在.+写道[:：]\s*$"),
+)
+_WROTE_LINE = re.compile(r"wrote:\s*$", re.IGNORECASE)
+_OUTLOOK_FIELD = re.compile(r"^(Sent|Date|To|Subject|发送时间|收件人|主题)\s*[:：]")
+_HTML_BREAK = re.compile(r"<\s*(br|/p|/div|/tr|/li)\b[^>]*>", re.IGNORECASE)
+_HTML_DROP = re.compile(
+    r"<\s*(style|script|head)\b.*?<\s*/\s*\1\s*>", re.IGNORECASE | re.DOTALL
+)
+_HTML_TAG = re.compile(r"<[^>]+>")
+# Control characters that an XLSX cell cannot hold.
+_XLSX_ILLEGAL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def _html_to_text(markup: str) -> str:
+    from html import unescape
+
+    text = _HTML_DROP.sub("", markup)
+    text = _HTML_BREAK.sub("\n", text)
+    return unescape(_HTML_TAG.sub("", text))
+
+
+def _quote_start(lines: list[str]) -> int:
+    """Return the index of the first line of the quoted original message."""
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+
+        if stripped.startswith(">"):
+            return index
+
+        if any(pattern.match(stripped) for pattern in _QUOTE_HEADER_PATTERNS):
+            return index
+
+        # "On <date>, <name> wrote:", sometimes wrapped onto two lines.
+        if stripped.startswith("On ") and (
+            _WROTE_LINE.search(stripped)
+            or (
+                index + 1 < len(lines)
+                and _WROTE_LINE.search(lines[index + 1].strip())
+            )
+        ):
+            return index
+
+        # Outlook: "From: ..." followed by the other header fields.
+        if re.match(r"^(From|发件人)\s*[:：]", stripped):
+            following = [l.strip() for l in lines[index + 1 : index + 4]]
+            if any(_OUTLOOK_FIELD.match(l) for l in following):
+                return index
+
+    return len(lines)
+
+
+def extract_reply_text(raw_bytes: bytes | None) -> str:
+    """Return the text the sender wrote, without the quoted original.
+
+    The plain text body is preferred; an HTML-only message is reduced to
+    text.  Everything from the quoted original message onwards is dropped,
+    so the result is only what the department wrote in its reply.  An empty
+    string means the reply carried no text of its own.
+    """
+    if not raw_bytes:
+        return ""
+
+    parsed = BytesParser(policy=email_policy.default).parsebytes(raw_bytes)
+    body = parsed.get_body(preferencelist=("plain", "html"))
+
+    if body is None:
+        return ""
+
+    try:
+        content = body.get_content()
+    except (LookupError, UnicodeDecodeError):
+        payload = body.get_payload(decode=True) or b""
+        content = payload.decode("utf-8", errors="replace")
+
+    if body.get_content_subtype() == "html":
+        content = _html_to_text(content)
+
+    lines = content.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    lines = [line.rstrip() for line in lines[: _quote_start(lines)]]
+
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    text = _XLSX_ILLEGAL.sub("", text)
+
+    if len(text) > MAX_REPLY_TEXT_LENGTH:
+        text = text[:MAX_REPLY_TEXT_LENGTH].rstrip() + "\n…[truncated]"
+
+    return text
+
+
 def decode_attachment_data(part: dict) -> bytes | None:
     """Return the decoded bytes of a Gmail attachment part."""
     body = part.get("body", {}) or {}

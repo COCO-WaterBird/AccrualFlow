@@ -408,7 +408,7 @@ Four sheets, published atomically (written to a temporary file, re-opened, valid
 | `Master_Data` | Every expected PO line, including the unresolved ones |
 | `Validation_Exceptions` | Every exception, with the raw evidence |
 | `Department_Summary` | Per department counts, completion rate and population status |
-| `Email_Audit_Log` | Every archived message with the full evidence chain |
+| `Email_Audit_Log` | Every archived message with the full evidence chain, and the text the department wrote in its reply (from the archived EML, without the quoted original) |
 
 `Master_Data` always contains one row per **expected** PO line. An unresolved line is present with a blank accepted value — it is never dropped and never receives a fabricated value.
 
