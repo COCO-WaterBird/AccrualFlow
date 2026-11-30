@@ -323,3 +323,63 @@ def test_attachments_are_deduplicated_by_content_hash(tmp_path):
 
     assert first[0].sha256 == second[0].sha256
     assert first[0].stored_filename == second[0].stored_filename
+
+# ---------------------------------------------------------------------------
+# A real Gmail ``full`` payload carries an attachment only by attachmentId.
+# Its bytes have to come from the raw message, not from the payload.
+# ---------------------------------------------------------------------------
+def _raw_message_with_attachment(payload: bytes, filename: str) -> bytes:
+    from email.message import EmailMessage
+
+    message = EmailMessage()
+    message["Subject"] = "Re: CapEx Completion Update"
+    message["From"] = "alex.chen@example.com"
+    message["To"] = "finance@example.com"
+    message.set_content("See attached.")
+    message.add_attachment(
+        payload,
+        maintype="application",
+        subtype="vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        filename=filename,
+    )
+    return message.as_bytes()
+
+
+def test_attachment_referenced_only_by_id_is_taken_from_the_raw_message(
+    tmp_path,
+):
+    payload = b"real workbook bytes"
+    message = _message_with_attachment(payload)
+    del message["payload"]["parts"][1]["body"]["data"]
+
+    archived = archive_message(
+        raw_bytes=_raw_message_with_attachment(payload, "report.xlsx"),
+        message=message,
+        gmail_message_id="msg_real",
+        reporting_month="2026-11",
+        root=tmp_path,
+    )
+
+    assert len(archived.attachments) == 1
+    attachment = archived.attachments[0]
+    assert attachment.attachment_id == "att_1"
+    assert attachment.size_bytes == len(payload)
+    assert Path(attachment.stored_path).read_bytes() == payload
+
+
+def test_attachment_missing_from_payload_and_raw_message_stays_unreadable(
+    tmp_path,
+):
+    message = _message_with_attachment(b"ignored")
+    del message["payload"]["parts"][1]["body"]["data"]
+
+    archived = archive_message(
+        raw_bytes=b"a raw message with no attachment",
+        message=message,
+        gmail_message_id="msg_missing",
+        reporting_month="2026-11",
+        root=tmp_path,
+    )
+
+    assert archived.attachments[0].attachment_id == "att_1__UNREADABLE"
+    assert archived.attachments[0].stored_path == ""

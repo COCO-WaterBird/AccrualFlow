@@ -31,6 +31,8 @@ import re
 import shutil
 import tempfile
 from dataclasses import dataclass, field
+from email import policy as email_policy
+from email.parser import BytesParser
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -303,6 +305,30 @@ def iter_payload_parts(payload: dict) -> Iterable[dict]:
         yield from iter_payload_parts(part)
 
 
+def raw_attachment_payloads(raw_bytes: bytes | None) -> dict[str, list[bytes]]:
+    """Return the attachment bytes carried in a raw RFC 822 message.
+
+    The Gmail ``full`` format inlines only small parts.  A real attachment
+    arrives as an ``attachmentId`` with no ``data``, so its bytes are taken
+    from the raw message instead - the same bytes as the archived EML.
+    Keyed by file name; a list keeps two attachments of the same name apart.
+    """
+    payloads: dict[str, list[bytes]] = {}
+
+    if not raw_bytes:
+        return payloads
+
+    parsed = BytesParser(policy=email_policy.default).parsebytes(raw_bytes)
+
+    for part in parsed.iter_attachments():
+        filename = part.get_filename()
+        content = part.get_payload(decode=True)
+        if filename and content is not None:
+            payloads.setdefault(filename, []).append(content)
+
+    return payloads
+
+
 def decode_attachment_data(part: dict) -> bytes | None:
     """Return the decoded bytes of a Gmail attachment part."""
     body = part.get("body", {}) or {}
@@ -374,17 +400,23 @@ def archive_attachments(
     gmail_message_id: str,
     reporting_month: str,
     root: Path | None = None,
+    raw_bytes: bytes | None = None,
 ) -> list[ArchivedAttachment]:
     """Archive every attachment of a Gmail message.
 
     Unsupported file types and oversized files are recorded with an empty
     ``stored_path`` and a descriptive ``attachment_id`` prefix so that the
     exception stays visible in the audit trail instead of being dropped.
+
+    ``raw_bytes`` is the original message.  It supplies the bytes of every
+    attachment the Gmail payload carries only by ``attachmentId``.
     """
     ensure_runtime_dirs()
 
     directory = attachment_dir(reporting_month, gmail_message_id, root)
     directory.mkdir(parents=True, exist_ok=True)
+
+    raw_payloads = raw_attachment_payloads(raw_bytes)
 
     archived: list[ArchivedAttachment] = []
 
@@ -415,6 +447,9 @@ def archive_attachments(
             continue
 
         payload = decode_attachment_data(part)
+
+        if payload is None and raw_payloads.get(filename):
+            payload = raw_payloads[filename].pop(0)
 
         if payload is None:
             archived.append(
@@ -499,6 +534,7 @@ def archive_message(
         gmail_message_id=gmail_message_id,
         reporting_month=reporting_month,
         root=root,
+        raw_bytes=raw_bytes,
     )
 
     return ArchivedEmail(
